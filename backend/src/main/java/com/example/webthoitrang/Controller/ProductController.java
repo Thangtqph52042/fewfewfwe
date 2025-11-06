@@ -3,6 +3,7 @@ package com.example.webthoitrang.Controller;
 import com.example.webthoitrang.Entity.Product;
 import com.example.webthoitrang.Entity.ProductDetail;
 import com.example.webthoitrang.Service.ProductService;
+import com.example.webthoitrang.Repository.ProductDetailRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -10,18 +11,27 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/product")
-// @CrossOrigin(origins = "http://localhost:5174")
+@CrossOrigin(origins = {"http://localhost:5173", "http://localhost:5174"})
 public class ProductController {
 
     @Autowired
     private ProductService service;
+
+    @Autowired
+    private ProductDetailRepository productDetailRepository;
 
     @GetMapping()
     public List<Product> getAllProducts() {
@@ -70,12 +80,16 @@ public class ProductController {
             productMap.put("id", product.getId());
             productMap.put("name", product.getName());
 
+            // Load ProductDetails một cách rõ ràng để đảm bảo có dữ liệu
+            List<ProductDetail> productDetails = productDetailRepository.findByProductIdAndStatusIn(
+                    product.getId(),
+                    Arrays.asList(1) // Chỉ lấy các biến thể đang hoạt động (status = 1)
+            );
+
             // Lấy price từ ProductDetail (min price từ các ProductDetail active)
-            // Kiểm tra productDetails có được load không
             BigDecimal minPrice = BigDecimal.ZERO;
-            if (product.getProductDetails() != null && !product.getProductDetails().isEmpty()) {
-                minPrice = product.getProductDetails().stream()
-                        .filter(pd -> pd.getStatus() != null && pd.getStatus() == 1)
+            if (productDetails != null && !productDetails.isEmpty()) {
+                minPrice = productDetails.stream()
                         .filter(pd -> pd.getPrice() != null)
                         .map(ProductDetail::getPrice)
                         .min(BigDecimal::compareTo)
@@ -89,9 +103,8 @@ public class ProductController {
 
             // Lấy colors từ ProductDetails
             List<Map<String, Object>> colors = new java.util.ArrayList<>();
-            if (product.getProductDetails() != null && !product.getProductDetails().isEmpty()) {
-                colors = product.getProductDetails().stream()
-                        .filter(pd -> pd.getStatus() != null && pd.getStatus() == 1)
+            if (productDetails != null && !productDetails.isEmpty()) {
+                colors = productDetails.stream()
                         .filter(pd -> pd.getColor() != null)
                         .map(ProductDetail::getColor)
                         .distinct()
@@ -112,40 +125,43 @@ public class ProductController {
     }
     @PostMapping("/upload")
     public ResponseEntity<?> uploadImage(@RequestParam("file") MultipartFile file) {
-        // Tên "file" trong @RequestParam("file") phải khớp với key trong FormData
-        // mà bạn tạo ở frontend.
-
         if (file.isEmpty()) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).body("Please select a file to upload.");
         }
 
         try {
-            // *** GHI CHÚ QUAN TRỌNG ***
-            // Chỗ này bạn sẽ cần logic để lưu file (ví dụ: vào một thư mục trên server
-            // hoặc lên một dịch vụ cloud như S3, Cloudinary...).
-            //
-            // `ProductService` của bạn dùng để thao tác với database (Product),
-            // bạn nên tạo một service riêng (ví dụ: `FileStorageService`)
-            // để xử lý việc lưu trữ file.
+            Path rootLocation = Paths.get("uploads");
+            
+            if (!Files.exists(rootLocation)) {
+                Files.createDirectories(rootLocation);
+            }
 
-            // Giả sử bạn có một service để lưu file:
-            // String fileName = fileStorageService.save(file);
+            String originalFilename = file.getOriginalFilename();
+            String extension = "";
+            if (originalFilename != null && originalFilename.contains(".")) {
+                extension = originalFilename.substring(originalFilename.lastIndexOf("."));
+            }
+            
+            String uniqueFileName = UUID.randomUUID().toString() + extension;
+            Path destinationFile = rootLocation.resolve(uniqueFileName).normalize().toAbsolutePath();
 
-            // Tạm thời, để kiểm tra, chúng ta chỉ lấy tên file gốc:
-            String fileName = file.getOriginalFilename();
+            Files.copy(file.getInputStream(), destinationFile, StandardCopyOption.REPLACE_EXISTING);
 
-            // Sau khi lưu thành công, bạn trả về tên file (hoặc URL)
-            // để frontend có thể sử dụng.
-            // Chúng ta trả về một Map để nó chuyển thành JSON.
+            String fileUrl = org.springframework.web.servlet.support.ServletUriComponentsBuilder.fromCurrentContextPath()
+                    .path("/uploads/")
+                    .path(uniqueFileName)
+                    .toUriString();
+
             Map<String, String> response = new HashMap<>();
-            response.put("fileName", fileName);
-            response.put("message", "File uploaded successfully");
+            response.put("url", fileUrl);
 
             return ResponseEntity.ok(response);
 
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body("Could not upload the file: " + e.getMessage());
+            e.printStackTrace();
+            Map<String, String> errorResponse = new HashMap<>();
+            errorResponse.put("error", "Could not upload the file: " + e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
         }
     }
 }

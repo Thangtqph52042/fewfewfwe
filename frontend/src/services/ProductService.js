@@ -23,9 +23,16 @@ class ProductService {
         return axios.delete(`${API_URL}/${id}`);
     }
 
-    // API public để load sản phẩm cho category home page
     getPublicProducts() {
         return axios.get(`${API_URL}/public`);
+    }
+
+    uploadImage(formData) {
+        return axios.post(`${API_URL}/upload`, formData, {
+            headers: {
+                'Content-Type': 'multipart/form-data'
+            }
+        });
     }
 }
 
