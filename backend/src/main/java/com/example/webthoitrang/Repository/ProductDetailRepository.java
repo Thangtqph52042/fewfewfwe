@@ -12,6 +12,8 @@ public interface ProductDetailRepository extends JpaRepository<ProductDetail, In
     
     List<ProductDetail> findByStatus(Integer status);
     
+    List<ProductDetail> findByStatusIn(List<Integer> statuses);
+    
     @Query("SELECT SUM(pd.quantity) FROM ProductDetail pd WHERE pd.product.id = :productId AND pd.status IN (1, 2)")
     Integer sumQuantityByProductId(Integer productId);
 

@@ -2,7 +2,13 @@ package com.example.webthoitrang.Controller;
 
 import com.example.webthoitrang.Entity.Product;
 import com.example.webthoitrang.Entity.ProductDetail;
+import com.example.webthoitrang.Entity.Category;
+import com.example.webthoitrang.Entity.Color;
+import com.example.webthoitrang.Entity.Size;
 import com.example.webthoitrang.Service.ProductService;
+import com.example.webthoitrang.Service.CategoryService;
+import com.example.webthoitrang.Service.ColorService;
+import com.example.webthoitrang.Service.SizeService;
 import com.example.webthoitrang.Repository.ProductDetailRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -32,6 +38,15 @@ public class ProductController {
 
     @Autowired
     private ProductDetailRepository productDetailRepository;
+
+    @Autowired
+    private CategoryService categoryService;
+
+    @Autowired
+    private ColorService colorService;
+
+    @Autowired
+    private SizeService sizeService;
 
     @GetMapping()
     public List<Product> getAllProducts() {
@@ -70,59 +85,173 @@ public class ProductController {
         service.delete(id);
         return ResponseEntity.noContent().build();
     }
-    // API để load sản phẩm cho category home page
+    // API để load sản phẩm cho category home page với filter
     @GetMapping("/public")
-    public List<Map<String, Object>> getPublicProducts() {
+    public List<Map<String, Object>> getPublicProducts(
+            @RequestParam(required = false) Integer categoryId,
+            @RequestParam(required = false) Integer minPrice,
+            @RequestParam(required = false) Integer maxPrice,
+            @RequestParam(required = false) List<Integer> colorIds,
+            @RequestParam(required = false) List<Integer> sizeIds,
+            @RequestParam(required = false, defaultValue = "newest") String sortBy
+    ) {
         List<Product> products = service.getActiveProducts();
 
-        return products.stream().map(product -> {
-            Map<String, Object> productMap = new HashMap<>();
-            productMap.put("id", product.getId());
-            productMap.put("name", product.getName());
+        // Filter theo category
+        if (categoryId != null) {
+            products = products.stream()
+                    .filter(p -> p.getCategory() != null && p.getCategory().getId().equals(categoryId))
+                    .collect(Collectors.toList());
+        }
 
-            // Load ProductDetails một cách rõ ràng để đảm bảo có dữ liệu
-            List<ProductDetail> productDetails = productDetailRepository.findByProductIdAndStatusIn(
-                    product.getId(),
-                    Arrays.asList(1) // Chỉ lấy các biến thể đang hoạt động (status = 1)
-            );
+        return products.stream()
+                .map(product -> {
+                    // Load ProductDetails một cách rõ ràng để đảm bảo có dữ liệu
+                    List<ProductDetail> productDetails = productDetailRepository.findByProductIdAndStatusIn(
+                            product.getId(),
+                            Arrays.asList(1) // Chỉ lấy các biến thể đang hoạt động (status = 1)
+                    );
 
-            // Lấy price từ ProductDetail (min price từ các ProductDetail active)
-            BigDecimal minPrice = BigDecimal.ZERO;
-            if (productDetails != null && !productDetails.isEmpty()) {
-                minPrice = productDetails.stream()
-                        .filter(pd -> pd.getPrice() != null)
-                        .map(ProductDetail::getPrice)
-                        .min(BigDecimal::compareTo)
-                        .orElse(BigDecimal.ZERO);
-            }
-            productMap.put("price", minPrice.intValue());
+                    // Filter theo color nếu có
+                    if (colorIds != null && !colorIds.isEmpty() && productDetails != null) {
+                        List<ProductDetail> filteredByColor = productDetails.stream()
+                                .filter(pd -> pd.getColor() != null && colorIds.contains(pd.getColor().getId()))
+                                .collect(Collectors.toList());
+                        if (filteredByColor.isEmpty()) {
+                            return null; // Không có biến thể nào khớp với màu
+                        }
+                        productDetails = filteredByColor;
+                    }
 
-            // Lấy imageUrl từ Product.imageUrl
-            String imageUrl = product.getImageUrl();
-            productMap.put("imageUrl", imageUrl);
+                    // Filter theo size nếu có
+                    if (sizeIds != null && !sizeIds.isEmpty() && productDetails != null) {
+                        List<ProductDetail> filteredBySize = productDetails.stream()
+                                .filter(pd -> pd.getSize() != null && sizeIds.contains(pd.getSize().getId()))
+                                .collect(Collectors.toList());
+                        if (filteredBySize.isEmpty()) {
+                            return null; // Không có biến thể nào khớp với size
+                        }
+                        productDetails = filteredBySize;
+                    }
 
-            // Lấy colors từ ProductDetails
-            List<Map<String, Object>> colors = new java.util.ArrayList<>();
-            if (productDetails != null && !productDetails.isEmpty()) {
-                colors = productDetails.stream()
-                        .filter(pd -> pd.getColor() != null)
-                        .map(ProductDetail::getColor)
-                        .distinct()
-                        .map(color -> {
-                            Map<String, Object> colorMap = new HashMap<>();
-                            colorMap.put("id", color.getId());
-                            colorMap.put("name", color.getName());
-                            // Tạm thời để imageUrl null, có thể thêm sau
-                            colorMap.put("imageUrl", null);
-                            return colorMap;
-                        })
-                        .collect(Collectors.toList());
-            }
-            productMap.put("colors", colors);
+                    // Lấy price từ ProductDetail (min price từ các ProductDetail active)
+                    BigDecimal productMinPrice = BigDecimal.ZERO;
+                    if (productDetails != null && !productDetails.isEmpty()) {
+                        productMinPrice = productDetails.stream()
+                                .filter(pd -> pd.getPrice() != null)
+                                .map(ProductDetail::getPrice)
+                                .min(BigDecimal::compareTo)
+                                .orElse(BigDecimal.ZERO);
+                    }
 
-            return productMap;
-        }).collect(Collectors.toList());
+                    // Filter theo price range
+                    if (productMinPrice != null) {
+                        int priceValue = productMinPrice.intValue();
+                        if (priceValue < (minPrice == null ? 0 : minPrice) ||
+                            priceValue > (maxPrice == null ? Integer.MAX_VALUE : maxPrice)) {
+                            return null;
+                        }
+                    }
+
+                    Map<String, Object> productMap = new HashMap<>();
+                    productMap.put("id", product.getId());
+                    productMap.put("name", product.getName());
+                    productMap.put("price", productMinPrice.intValue());
+                    productMap.put("imageUrl", product.getImageUrl());
+
+                    // Lấy colors từ ProductDetails (tất cả, không chỉ filtered)
+                    List<ProductDetail> allProductDetails = productDetailRepository.findByProductIdAndStatusIn(
+                            product.getId(),
+                            Arrays.asList(1)
+                    );
+                    List<Map<String, Object>> colors = new java.util.ArrayList<>();
+                    if (allProductDetails != null && !allProductDetails.isEmpty()) {
+                        colors = allProductDetails.stream()
+                                .filter(pd -> pd.getColor() != null)
+                                .map(ProductDetail::getColor)
+                                .distinct()
+                                .map(color -> {
+                                    Map<String, Object> colorMap = new HashMap<>();
+                                    colorMap.put("id", color.getId());
+                                    colorMap.put("name", color.getName());
+                                    colorMap.put("imageUrl", null);
+                                    return colorMap;
+                                })
+                                .collect(Collectors.toList());
+                    }
+                    productMap.put("colors", colors);
+
+                    return productMap;
+                })
+                .filter(productMap -> productMap != null) // Loại bỏ sản phẩm không khớp filter
+                .sorted((p1, p2) -> {
+                    // Sorting logic
+                    switch (sortBy) {
+                        case "price-asc":
+                            return Integer.compare((Integer) p1.get("price"), (Integer) p2.get("price"));
+                        case "price-desc":
+                            return Integer.compare((Integer) p2.get("price"), (Integer) p1.get("price"));
+                        case "name":
+                            return ((String) p1.get("name")).compareTo((String) p2.get("name"));
+                        case "newest":
+                        default:
+                            return 0; // Giữ nguyên thứ tự (mặc định là newest từ DB)
+                    }
+                })
+                .collect(Collectors.toList());
     }
+    // API lấy danh sách categories đang hoạt động
+    @GetMapping("/filters/categories")
+    public List<Category> getActiveCategories() {
+        return categoryService.getAll().stream()
+                .filter(c -> c.getStatus() == 1)
+                .collect(Collectors.toList());
+    }
+
+    // API lấy danh sách colors đang hoạt động
+    @GetMapping("/filters/colors")
+    public List<Color> getActiveColors() {
+        return colorService.getAll().stream()
+                .filter(c -> c.getStatus() == 1)
+                .collect(Collectors.toList());
+    }
+
+    // API lấy danh sách sizes đang hoạt động
+    @GetMapping("/filters/sizes")
+    public List<Size> getActiveSizes() {
+        return sizeService.getAll().stream()
+                .filter(s -> s.getStatus() == 1)
+                .collect(Collectors.toList());
+    }
+
+    // API lấy giá min/max để hiển thị price slider
+    @GetMapping("/filters/price-range")
+    public Map<String, Integer> getPriceRange() {
+        List<ProductDetail> allDetails = productDetailRepository.findByStatusIn(Arrays.asList(1));
+        
+        int minPrice = 0;
+        int maxPrice = 3000000; // Default
+        
+        if (!allDetails.isEmpty()) {
+            minPrice = allDetails.stream()
+                    .filter(pd -> pd.getPrice() != null)
+                    .map(pd -> pd.getPrice().intValue())
+                    .min(Integer::compareTo)
+                    .orElse(0);
+            
+            maxPrice = allDetails.stream()
+                    .filter(pd -> pd.getPrice() != null)
+                    .map(pd -> pd.getPrice().intValue())
+                    .max(Integer::compareTo)
+                    .orElse(3000000);
+        }
+        
+        Map<String, Integer> range = new HashMap<>();
+        range.put("min", minPrice);
+        range.put("max", maxPrice);
+        return range;
+    }
+
     @PostMapping("/upload")
     public ResponseEntity<?> uploadImage(@RequestParam("file") MultipartFile file) {
         if (file.isEmpty()) {
